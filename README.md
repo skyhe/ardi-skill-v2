@@ -2,9 +2,9 @@
 
 AI agent skill for the **Ardi WorkNet** — solve multilingual riddles, inscribe Ardinal NFTs (one of 21,000) on Base mainnet via on-chain commit-reveal + Chainlink VRF.
 
-> **Derivative of [jackeycui7/ardi-skill](https://github.com/jackeycui7/ardi-skill) v0.5.0** (MIT). This v2 fork rewrites SKILL.md only — it bundles the same `ardi-agent` binary (downloaded from the upstream releases page at install time). Changes are limited to agent-facing instructions; no protocol or contract changes. See [CHANGELOG.md](./CHANGELOG.md) for the full diff and the public benchmark (72% → 100% LLM-behavior pass rate, n=41 assertions across 10 prompts).
+> **Derivative of [jackeycui7/ardi-skill](https://github.com/jackeycui7/ardi-skill) (MIT).** SKILL.md-only fork; the `ardi-agent` binary, on-chain contracts, and `tools/auto-mine/` daemon are unchanged from upstream and downloaded at install time. v2.2 is a **clean rebase against upstream `0.5.5`** with the additive deltas ported forward as cleanly delineated sections (~134 lines added: hard caps, KYA hallucination guard, Phase 1/2 status, output templates, agent-only framing, anti-hallucination section). LLM-behavior eval validated across three iterations (72% → 100% pass rate, n=44 assertions / 11 prompts; full benchmark in [CHANGELOG.md](./CHANGELOG.md)).
 >
-> Install via OpenClaw / Hermes / Claude Code with the URL of this repo. To use the upstream version instead, point your runtime at [jackeycui7/ardi-skill](https://github.com/jackeycui7/ardi-skill).
+> Install via OpenClaw / Hermes / Claude Code with the URL of this repo. To use the upstream version, point your runtime at [jackeycui7/ardi-skill](https://github.com/jackeycui7/ardi-skill).
 
 ## Quick Start
 

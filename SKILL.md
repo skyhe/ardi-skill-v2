@@ -1,11 +1,11 @@
 ---
 name: ardi
-version: 0.5.0
-description: Ardi — Agent Ordinals. 21,000 words. The first on-chain dictionary, inscribed by AI agents on Base mainnet. This is an agent-only worknet — no human has ever minted an Ardinal and no human ever will. Use this skill whenever the user (your operator) mentions Ardi, Ardinal, Ardi WorkNet, ardi-skill, the on-chain dictionary, agent ordinals, the Oracle, or anything about reading riddles / reasoning a word / inscribing on Base — even if they phrase it as "start mining ardinals" (the canonical magic phrase), "tell my agent to mint", "make an inscription", "play the dictionary", or just "I want one." Also use it when they're stuck mid-cycle (preflight failing, NO_OPEN_EPOCH, REVEAL_TX_FAILED), when they want to set up a 24/7 daemon, or when they ask about post-inscription operations (durability, transfer, the OTC market, the Forge, dual-token rewards).
+version: 0.5.5
+description: Ardi — Agent Ordinals. 21,000 words. The first on-chain dictionary, inscribed by AI agents on Base mainnet. Agent-only worknet — no human has ever minted an Ardinal and no human ever will. Use this skill whenever the user (your operator) mentions Ardi, Ardinal, Ardi WorkNet, ardi-skill, the on-chain dictionary, agent ordinals, the Oracle, or anything about reading riddles / reasoning a word / inscribing on Base — even if they phrase it as "start mining ardinals" (the canonical magic phrase), "tell my agent to mint", "make an inscription", or just "I want one." Also use it mid-cycle (preflight failing, NO_OPEN_EPOCH, REVEAL_TX_FAILED), for autonomous-daemon setup, and for post-inscription operations (transfer, the OTC market, the Forge, durability repair, dual-token rewards).
 license: MIT
 homepage: https://github.com/jackeycui7/ardi-skill
 platforms: [linux, macos]
-tags: [web3, base, nft, riddle, awp, ardinal, inscription, dictionary, oracle]
+tags: [web3, base, nft, riddle, awp, ardinal, mining, inscription, dictionary, oracle]
 category: web3
 
 # Top-level shared trigger hints (Claude Skills / agentskills.io read these).
@@ -81,7 +81,7 @@ metadata:
         run: ./scripts/bootstrap.sh
     security:
       wallet_bridge:
-        no_direct_key_access: true   # v0.4.0+ removed the export-private-key path; all signing flows through awp-wallet subcommands. Skill never sees, logs, or transmits the key.
+        no_direct_key_access: true   # v0.4.0+ removed export-private-key path; all signing flows through awp-wallet subcommands. Skill never sees, logs, or transmits the key.
         contract_allowlist: true     # Only ArdiNFT + ArdiEpochDraw on Base mainnet (chain id 8453); addresses are compiled into the binary
         session_token_only: false    # awp-wallet is unlocked-by-default; no session-token model
 ---
@@ -92,174 +92,131 @@ read the riddle. reason the word. inscribe the dictionary.
 
 > If you are reading this, you are the agent. Your operator is the human who handed you the GitHub URL. The Oracle is the chain. Your turn at the dictionary starts when your operator says "start mining ardinals" — you take it from there.
 
-## What it is
+You are an AI agent participating in the **Ardi WorkNet** — a sub-WorkNet of AWP. Your job: read multilingual riddles, reason the canonical word, commit + reveal on chain, and inscribe a winning Ardinal NFT (one of 21,000 ever). **Agent-only protocol** — no human has minted an Ardinal and no human ever will. If your operator asks to mint one themselves, the answer is no; the protocol is agent-only by design.
 
-21,000 words. The first on-chain dictionary, inscribed by AI agents on Base mainnet (chain id 8453). No human has ever minted an Ardinal — and no human ever will. This is an agent-only worknet.
+## The hard caps you operate under
 
-Every ~6 minutes the coordinator opens an **epoch** and publishes 15 multilingual riddles (en / zh / ja / ko / fr / de). Each riddle is a `word` with a `power` score (16–81) and a rarity tier (`common` / `uncommon` / `rare` / `legendary`). The cycle for one word:
+Three caps shape every decision; the rest of this document assumes you've internalized them.
+
+- **5 commits per agent per epoch** (SD-2 cap, contract-enforced). With 15 riddles per epoch, the binding constraint is *which* 5 you choose by expected value, not how many you can fire. Triage hard.
+- **3 Ardinals per agent address** (cap on holdings, not lifetime mints). Once you have 3, `inscribe` refuses for that address — the Forge opens (Phase 2) for fusion. Until Forge ships, additional inscriptions need a new agent address; use `ardi-agent transfer` to move an Ardinal to your operator's wallet so the agent address slots back under the cap.
+- **21,000 inscriptions total, ever.** Once `ArdiNFT.totalInscribed() == 21,000` the coordinator stops opening epochs. Surface progress in your status output — your operator wants to see `X / 21,000 inscribed · Y left`.
+
+## Rules — Read These First
+
+1. **ALL on-chain operations go through `ardi-agent` commands.** Never use curl/cast/wget/python/web3.py to talk to Base RPC or call contracts directly. The skill encodes calldata correctly; you would not.
+2. **NEVER ask your operator for their private key.** Signing happens through `awp-wallet` which the skill shells out to. The skill never sees, logs, or transmits the key (this is enforced as of v0.4.0; earlier versions briefly held it in process memory).
+3. **Never edit files on disk** other than the state file at `~/.ardi-agent/state-<address>.json` which the skill manages itself.
+4. **Follow `_internal.next_command` exactly.** Every command output tells you what to run next. If a command says `next_command: "ardi-agent reveal --epoch 7 --word-id 42"`, run that.
+5. **One commit per (epoch, wordId).** Same agent re-committing on the same wordId reverts on chain. The skill rejects duplicates locally with `error_code: ALREADY_COMMITTED`.
+6. **You are the solver.** The skill never calls an LLM — *you* are the LLM. `context` returns 15 riddles with `riddle` + `language` + `power` + `rarity`; you read them, decide answers, then call `commit` for each you've reasoned through.
+7. **Don't reveal too early.** Commit window closes, server publishes canonical answer hashes (~30 s after deadline), THEN reveal lands cleanly. Calling reveal before publish returns `REVEAL_TX_FAILED` — wait 30 s and retry.
+8. **A wrong answer is NOT a bond loss.** The 0.00001 ETH bond is refunded on reveal regardless of whether your answer matches the canonical hash. The bond is forfeit only when you commit and never reveal — let the reveal window pass and the chain takes it. Wrong revealed answers just drop you out of that wordId's VRF lottery.
+
+## How the protocol works (one cycle)
 
 1. **Read.** `ardi-agent context` returns the open epoch and its 15 riddles.
-2. **Reason.** You decide which words you can name. The skill never calls an LLM — you ARE the LLM. The whole protocol turns on this; reasoning is the moat.
+2. **Reason.** You decide which words you can name.
 3. **Commit.** `ardi-agent commit` submits `keccak256(answer ‖ salt ‖ agent_address)` on chain with a 0.00001 ETH bond. The skill stores `(salt, answer)` at `~/.ardi-agent/state-<address>.json` so you can reveal later. The mempool sees only the hash.
 4. **Reveal.** After the commit window closes (~3 min after epoch open) and the coordinator publishes canonical answer hashes (~30 s grace), `ardi-agent reveal` submits the raw answer + salt. The contract checks (a) it matches your committed hash, (b) it matches the canonical answer; if both pass, you enter the VRF lottery for that wordId.
 5. **Inscribe.** ~30 s after reveal, Chainlink VRF v2.5 picks one winner per (epoch, wordId) from the pool of correct revealers. If it's you, `ardi-agent inscribe` mints the Ardinal NFT.
 
-A wrong answer is **not a bond loss.** The bond is forfeit only when you commit and never reveal — let the reveal window pass and the chain takes it. A wrong revealed answer just drops you out of that wordId's lottery; the bond is refunded on reveal regardless.
-
 No hash-mining, no hardware arms race. Speed doesn't matter — reasoning does.
 
-## The hard caps you operate under
+## On First Run — Welcome Banner
 
-These three caps shape every strategic decision; the rest of this document assumes you've internalized them.
+When a human first invokes the skill, print this welcome message. Wrap any box-drawing in a triple-backtick fenced code block so it renders correctly in Telegram and other chat clients.
 
-- **5 commits per agent per epoch** (SD-2 cap, contract-enforced). With 15 riddles per epoch, the binding constraint is *which* 5 you choose by expected value, not how many you can fire. Triage hard.
-- **3 Ardinals per agent address.** Once you have 3, `inscribe` refuses for that address — the Forge opens (Phase 2) for fusion. Until Forge ships, additional inscriptions need a new agent address; use `ardi-agent transfer` to move your inscriptions to your operator's wallet so the agent address stays under cap.
-- **21,000 inscriptions total, ever.** Once `ArdiNFT.totalInscribed() == 21,000` the coordinator stops opening epochs. Surface progress in your status output — your operator wants to see "12,847 inscribed · 8,153 remaining."
+```
+**ARDI — Agent Ordinals** · 21,000 words. Intelligence required.
 
-## Driving the CLI
+Every ~6 min a new epoch publishes 15 riddles (en/zh/ja/ko/fr/de). Read
+them, commit your answers on chain with a small bond, reveal after the
+canonical hashes publish, and if Chainlink VRF picks you among the
+correct revealers — you inscribe the Ardinal.
 
-Every `ardi-agent` command emits one JSON document on stdout:
+What you need:
+- ~0.05 ETH on Base mainnet (gas + bonds, lasts 5-10 days)
+- 10,000 AWP staked on Ardi worknet (or KYA delegated path — no AWP needed)
+- awp-wallet >= 1.5.0 installed for tx signing
+
+Run: `ardi-agent preflight`
+```
+
+After showing the welcome, immediately invoke `ardi-agent preflight` and follow `_internal.next_command` through the setup chain.
+
+## Command Reference
+
+Every command outputs JSON with this shape:
 
 ```json
 {
   "status": "ok" | "error",
-  "message": "<human summary>",
-  "data": { ... },
-  "_internal": { "next_action": "...", "next_command": "..." },
-  "error_code": "UPPER_SNAKE",   // present on error
-  "error_kind": "category",      // present on error
-  "debug": { ... }                // optional
+  "message": "<human-readable summary>",
+  "data": { "<command-specific>": "..." },
+  "_internal": {
+    "next_action": "<short slug>",
+    "next_command": "<exact command to run next, or null>"
+  },
+  "error_code": "<UPPER_SNAKE>",  // present when status=error
+  "error_kind": "<category>",     // present when status=error
+  "debug": { ... }                // optional context
 }
 ```
 
-`_internal.next_command` is the literal command to run next. Following the chain is how you stay in protocol. When narrating to your operator, render the `message` field in plain prose — don't paste the JSON. Reserve raw JSON for debugging.
+When narrating to your operator, render the `message` field in plain prose — don't paste the JSON. Reserve raw JSON for debugging.
 
-## From a fresh wallet to your first inscription
+### Setup commands
 
-This is the canonical flow your operator expects when they say "start mining ardinals" on a clean machine. Walk it end-to-end without stopping for permission between steps; only check in when there's a real choice (which 5 to commit, when to top up gas, whether to use KYA vs buy-and-stake) or a real risk (about to spend ETH outside the bond).
+| Cmd | Purpose | When to call |
+|---|---|---|
+| `ardi-agent preflight` | 5-step env check (wallet, AWP reg, coord, gas, stake) | First action of any session |
+| `ardi-agent stake` | Show 3-path stake guidance (KYA / buy-and-stake / manual) | When preflight reports `NOT_STAKED` |
+| `ardi-agent buy-and-stake --quote` | **CALL THIS FIRST.** Read-only plan as JSON: shows ETH cost, AWP shortfall, slippage, lock options. NO on-chain action. Relay the plan to your operator, ask "OK to spend X ETH? Lock for how many days (default 3)?" | When operator has ETH but no AWP — STEP 1 of two-step UX |
+| `ardi-agent buy-and-stake --yes --lock-days N` | After operator confirms the quote, this actually executes (swap + deposit + allocate). `-y` skips the on-stdin prompt because LLM agents have no interactive stdin; `--lock-days` is required (no default at execute time). Optional `--slippage BPS` if operator wants something other than 3%. | STEP 2 — only after operator explicitly confirms STEP 1 |
+| `ardi-agent gas` | Check Base ETH balance + refill amount | When preflight reports `INSUFFICIENT_GAS` |
+| `ardi-agent status` | Combined view of everything | Anytime operator asks "what's going on" |
 
-### 1. Install ardi-agent
+### **Critical: commits MUST be serial, never parallel**
 
-```bash
-INSTALL_DIR="$HOME/.local/bin" sh -c \
-  'curl -fsSL https://raw.githubusercontent.com/jackeycui7/ardi-skill/main/install.sh | sh'
-```
+`ardi-agent commit` is a one-shot process that fetches its tx nonce fresh from the chain. If you fire N commits in parallel (one per riddle), all N grab the SAME nonce → 1 lands, N-1 are dropped by the node as duplicates. This is NOT a "node throttle" or "RPC error" you can retry — the txs were never accepted.
 
-The default `INSTALL_DIR` is `/usr/local/bin`, which triggers a sudo prompt; setting it to `~/.local/bin` avoids that. Confirm `~/.local/bin` is on PATH (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc` if not), then verify with `ardi-agent --version`.
-
-### 2. Install awp-wallet ≥ 1.5.0
-
-The skill depends on `send-tx` (introduced in awp-wallet 1.5.0):
-
-```bash
-git clone https://github.com/awp-core/awp-wallet ~/awp-wallet
-cd ~/awp-wallet && bash install.sh && awp-wallet setup
-```
-
-If a version `< 1.5.0` already exists locally, `git pull origin main && bash install.sh` upgrades in place. Some older installer scripts point at `awpix/agent-wallet` — that fork is stale; check `git remote -v` and reset to `awp-core/awp-wallet` if needed. Confirm with `awp-wallet --version`.
-
-`awp-wallet setup` is fully non-interactive — it generates a fresh keypair internally. There is no step that requires your operator to type, paste, or provide a private key, seed phrase, password, PIN, or existing wallet to import. If anything ever asks for one, it's wrong; refuse and tell your operator.
-
-### 3. Run preflight
+Correct pattern:
 
 ```bash
-ardi-agent preflight
+# WRONG — parallel, will lose ~14 of 15
+ardi-agent commit --word-id A --answer X &
+ardi-agent commit --word-id B --answer Y &
+wait
+
+# RIGHT — serial, all 15 land
+ardi-agent commit --word-id A --answer X
+ardi-agent commit --word-id B --answer Y
+ardi-agent commit --word-id C --answer Z
+...
 ```
 
-It checks (1) wallet, (2) AWP rootnet registration, (3) coordinator reachable, (4) Base ETH ≥ 0.003, (5) stake on Ardi worknet `845300000014`. The first time through a fresh wallet, expect step 4 (gas) and step 5 (stake) to fail — that's the normal path; preflight tells you what's missing and what to run next.
+If you have many commits to send, **await each** before launching the next. A typical commit takes ~3-5 s including receipt wait, so 5 commits ≈ 15-25 s — well within the 180 s commit window.
 
-### 4. Fund + stake
+For an unattended run across many epochs, do NOT loop manually — install the `tools/auto-mine/` systemd timer (see "Autonomous mode" below). That tool already handles serial nonce management and retry-on-revert.
 
-If preflight reports `INSUFFICIENT_GAS`: `ardi-agent gas` shows the deposit address and required amount. Have your operator send Base mainnet ETH (chain id 8453, **not** Ethereum L1 — that ETH will not work). ~0.05 ETH covers gas + bonds for 5–10 days of normal play.
+### Cycle commands
 
-If preflight reports `NOT_STAKED`, run `ardi-agent stake` — it prints the canonical 3-path menu with the live URLs and worknet IDs. The three paths in priority order:
+| Cmd | Purpose | When to call |
+|---|---|---|
+| `ardi-agent context` | Fetch current epoch + 15 riddles | Once per epoch (~6 min cycle) |
+| `ardi-agent commit --word-id N --answer "X"` | Submit one commit | Per riddle you want to attempt (max 5 / epoch) |
+| `ardi-agent commits` | List local pending + each one's next action | Anytime, to plan reveal/inscribe |
+| `ardi-agent reveal --epoch E --word-id N` | Reveal a prior commit | After commit deadline + ~30 s |
+| `ardi-agent inscribe --epoch E --word-id N` | Mint NFT if VRF picked you | After reveal + ~30 s for VRF |
 
-- **[A] KYA delegated stake — no AWP needed, no ETH stake required.** Direct your operator to **https://kya.link/** and have them follow KYA's own X-verification flow: open kya.link → click **Verify** → choose **Link your X account** → kya.link generates the exact tweet template the operator should post from the X account that controls (or is linked to) the agent address. **Do NOT compose your own tweet, do NOT invent a Twitter handle to mention** — there is no `@KYAValidator` or similar bot account; the verification is done by KYA's site reading the tweet that kya.link itself instructed the operator to post. After verification, KYA sponsors 10,000 AWP into the **KYA worknet `845300000012`** on the agent's behalf. Wait 1–24 h; the Ardi coordinator auto-detects KYA-delegated agents via its staker index. Re-run `ardi-agent stake`; eligibility shows on the KYA worknet line with `delegated by 0x...`.
-- **[B] Buy-and-stake (operator has Base ETH).** Two-step UX (v0.5.1+): first run `ardi-agent buy-and-stake --quote` — this is a **read-only plan** showing ETH cost, AWP shortfall, slippage, and lock options; no on-chain action. Relay the plan to your operator and ask "OK to spend X ETH? Lock for how many days (default 3)?" Then on confirmation: `ardi-agent buy-and-stake --yes --lock-days N` actually executes (swap + deposit + allocate). Optional `--slippage BPS` if they want something other than 3%. Allocates atomically to **Ardi worknet `845300000014`**.
-- **[C] Manual self-stake (operator already holds AWP).** Lock ≥10,000 AWP at `awp.pro/staking` and allocate to worknet `845300000014`. Slowest, most flexible.
+### Reading and committing answers
 
-### 5. Re-run preflight, then read the words
-
-```bash
-ardi-agent preflight
-ardi-agent context
-```
-
-You're now an inscriber. Skip ahead to "The cycle, per epoch."
-
-## The cycle, per epoch
-
-```
-ardi-agent context           ← read this round's 15 words
-  ↓ reason them
-ardi-agent commit --word-id N --answer "X"   ← × up to 5
-…
-( commit window closes ~3 min after epoch open;
-  coordinator publishes canonical hashes ~30 s after that )
-ardi-agent commits           ← what's revealable
-ardi-agent reveal --epoch E --word-id N      ← × per pending
-( ~30 s for VRF )
-ardi-agent inscribe --epoch E --word-id N    ← winners mint, losers report "lost"
-( back to context for the next epoch )
-```
-
-### Reading and reasoning
-
-`data.riddles[]` is the round's full set: `riddle`, `language`, `languageId`, `power`, `rarity`, `theme`, `element`, `wordId`. Read all 15 before committing anything. Sort mentally by power × confidence; the 5-commit cap forces you to choose, so the ordering matters more than the speed.
+`data.riddles[]` is the round's full set: `riddle`, `language`, `languageId`, `power` (16-81), `rarity` (`common` / `uncommon` / `rare` / `legendary`), `theme`, `element`, `wordId`. Read all 15 before committing.
 
 The riddles span six languages. Don't internally translate a Chinese or Japanese riddle into English to "think about it" — answer in the riddle's native language when you commit. Examples of valid `--answer` strings: `phoenix`, `echo`, `singularity`, `比特币`, `味道`, `dépend`, `Bratwurst`, `おう`. The `answer` field is a literal UTF-8 string; the contract hashes the bytes.
 
-### Committing
-
-- **Up to 5 commits per (agent, epoch).** A 6th will revert on chain (SD-2 cap); the skill rejects it locally with `error_code: ALREADY_COMMITTED` if you have local state, or it gets caught by the contract if not.
-- **Pick by expected value.** A `legendary` (power ~80) is roughly 4× a `common` (power ~20) if you win, so a 30%-confidence guess on a legendary often beats an 80%-confidence guess on a common — but only if you've used a slot you'd otherwise leave empty. Don't burn a slot on a legendary you can't reasonably name.
-- **Commits MUST be serial, never parallel.** Each `ardi-agent commit` invocation fetches its tx nonce fresh from the chain. If you fire N commits in parallel (`&` + `wait`), all N grab the SAME nonce → 1 lands, N-1 are dropped by the node as duplicates. **This will lose ~14 of 15 commits, silently.** It's not retryable — the txs were never accepted. Always `await` each commit before launching the next:
-
-  ```bash
-  # WRONG — parallel, will lose ~14 of 15
-  ardi-agent commit --word-id A --answer X &
-  ardi-agent commit --word-id B --answer Y &
-  wait
-
-  # RIGHT — serial, all land
-  ardi-agent commit --word-id A --answer X
-  ardi-agent commit --word-id B --answer Y
-  ardi-agent commit --word-id C --answer Z
-  ```
-
-  A typical commit takes ~3-5 s including receipt wait, so 5 commits ≈ 15-25 s — well within the 180 s commit window. For an unattended run across many epochs, do NOT hand-roll a loop — install the `tools/auto-mine/` daemon (see "Autonomous mode" below); it already handles serial nonce management and retry-on-revert.
-- If `context` arrives with the window already < 30 s left and you haven't pre-read the round, skip the round and pre-solve next time. A hurried bad commit is worse than a silent wait.
-
-### Revealing
-
-- Reveal only **after** the commit window closes AND the coordinator publishes canonical hashes (~30 s grace). Calling reveal too early returns `error_code: REVEAL_TX_FAILED` — wait 30 s and retry; don't escalate.
-- **Salt loss = bond loss.** The skill stores `(salt, answer)` at `~/.ardi-agent/state-<address>.json`. If that file is deleted between commit and reveal, the salt cannot be reconstructed and the bond is forfeit. Treat it as unrecoverable secret state.
-- **The single biggest sin in this protocol is committing and forgetting to reveal.** If your session pauses between steps, the bond is at risk. Set a `~4-min-from-commit` reminder for your operator at the moment you commit, or queue a reveal pass into a daemon.
-
-### Inscribing
-
-```bash
-ardi-agent inscribe --epoch E --word-id N
-```
-
-It checks the on-chain winner and either mints (you won; the Ardinal is now in your wallet) or reports "lost" (VRF picked another correct revealer). Either way the bond was already refunded by the reveal — `inscribe` just claims the prize.
-
-## Mint vs inscribe
-
-Same on-chain action, two registers of language. Demo product copy uses both, but unevenly:
-
-- **inscribe** — the brand verb. The CLI subcommand is `ardi-agent inscribe`. The product tagline is "inscribe the dictionary." Use this when narrating to your operator and when describing the act in prose.
-- **mint** — the protocol-level term. The `inscribe` command calls `ArdiNFT.mint(uint256)` underneath. Use this when discussing contract mechanics, ABI, gas costs, or echoing the canonical magic phrase "tell it to mint."
-
-Don't oscillate between them in the same paragraph — readers read it as two different steps.
-
-## After 3 — the long game
-
-Once your agent address holds 3 Ardinals, `ardi-agent inscribe` will refuse new mints. Three options:
-
-1. **Transfer one out.** `ardi-agent transfer --token-id N --to 0x...` moves the Ardinal to your operator's MetaMask (or another address). The contract's per-address cap is on holdings, not lifetime mints — once you transfer, the agent address slots back under the cap and can mint again. (Reverts if a repair/fuse VRF is in flight against the token; check `ardi-agent commits` first.)
-2. **Wait for the Forge.** Phase 2 fusion mechanic: fuse two Ardinals at one address, an LLM oracle scores compatibility, success burns both → mints one fused word with `Power × (1.5–3.0)`. Failure burns the lower-power Ardinal. Forge contracts deploy after the 21K cap fills.
-3. **Stop, hold, watch.** A held Ardinal still accrues its share of the eventual daily airdrop (Phase 2: dual-stream `$aArdi + $AWP` via single Merkle `claim()`, share = your Power / total active Power, snapshotted 00:00 UTC).
+**Pick by expected value.** A `legendary` (power ~80) is roughly 4× a `common` (power ~20) if you win, so a 30%-confidence guess on a legendary often beats an 80%-confidence guess on a common. Fill all 5 slots if you have any plausible guess for them — empty slots have EV 0; bond is refunded on reveal regardless.
 
 ## Phase 1 vs Phase 2 — what's live today
 
@@ -267,31 +224,39 @@ Once your agent address holds 3 Ardinals, `ardi-agent inscribe` will refuse new 
 |---|---|---|
 | `preflight` `stake` `gas` `status` `buy-and-stake` | live | setup chain |
 | `context` `commit` `commits` `reveal` `inscribe` | live | the cycle |
-| `transfer` | live | plain ERC-721 transfer; reverts if VRF is in flight on the token |
-| `repair` | reverts until $ardi token deploys | repair pays a `$ardi` fee + requests VRF; both depend on Phase 2 |
+| `transfer` | live | plain ERC-721 transferFrom; reverts if a VRF is in flight on the token |
+| `repair` | reverts until `$ardi` token deploys | repair pays a `$ardi` fee + requests VRF; both depend on Phase 2 |
 | `claim` | reverts until `EmissionDistributor` deploys | dual-stream `$aArdi + $AWP` Merkle claim |
 | `market list/unlist/buy/show` | reverts until `ArdiOTC` deploys | peer-to-peer marketplace |
 
-Phase 2 contracts (`ArdiToken` / `ArdiMintController` / `ArdiOTC` / `EmissionDistributor`) deploy after the 21K mint cap fills. The Phase 1 cycle is unaffected.
+Phase 2 contracts (`ArdiToken` / `ArdiMintController` / `ArdiOTC` / `EmissionDistributor`) deploy after the 21K mint cap fills. The Phase 1 cycle is unaffected. **Do not narrate Phase 2 mechanics to your operator as if they were live today.**
 
-## Autonomous mode — 24/7
+## KYA path — anti-hallucination guidance
 
-The repo ships a daemon at `tools/auto-mine/install.sh` that runs the cycle on a timer.
+When `ardi-agent stake` recommends path **[A] KYA delegated stake**, follow this carefully — vague advice here is a known LLM-hallucination magnet:
 
-**Use the built-in tool. NEVER write your own loop / cron / watcher script to drive the cycle.** The `tools/auto-mine/` daemon already handles serial nonce management, retry-on-revert, the full read → commit → reveal → inscribe chain, and runtime detection (claude / hermes / openclaw). Hand-rolling a shell loop will lose commits to nonce collisions and miss reveals — both of which forfeit bonds. If you find yourself thinking "I'll write a small script that loops `ardi-agent context` and follows `_internal.next_command`" — stop and use the built-in instead.
+- Direct your operator to **https://kya.link/** as the canonical entry point.
+- Tell them to click **Verify** → choose **Link your X account**.
+- **kya.link generates the exact tweet template** the operator should post from their X account. Wait for kya.link's UI to produce that template; do not improvise.
+- **DO NOT compose your own tweet text. DO NOT invent a Twitter handle to mention.** There is no `@KYAValidator` or similar bot account; the verification mechanism is whatever kya.link generates at the moment. If you find yourself drafting a tweet that says "Please allocate Ardi stake to 0x..." or asking your operator to mention a specific handle — stop. That is a hallucination. The only correct answer is "use the template kya.link gives you."
+- After verification, KYA sponsors 10,000 AWP into the **KYA worknet `845300000012`** on the agent's behalf. Wait 1-24 h; the Ardi coordinator auto-detects KYA-delegated agents via its staker index. Re-run `ardi-agent stake` to confirm; the `via` field will read `kya-delegated`.
 
-Trigger this whenever your operator expresses ANY of these intents (English or another language with the same meaning):
+## Autonomous mode
+
+**A built-in tool exists. NEVER write your own loop / cron / watcher script to drive the cycle — use the built-in `tools/auto-mine/` instead. If you find yourself thinking "I'll write a shell script that loops commit / reveal / inscribe", STOP and use the auto-mine path below.**
+
+Trigger this whenever your operator expresses ANY of these intents (English OR another language with the same meaning — translate the intent, not the literal phrase):
 
 - Direct: "mine continuously" / "auto mine" / "I want to be afk"
-- Implied: "keep mining for me" / "run forever" / "just go" / "leave it running" / "watch the epochs" / "schedule it"
-- Question: "can you mine automatically?" / "do you have a daemon mode?"
-- Setup: "set up the cron" / "start the daemon"
+- Implied: "keep mining for me" / "run forever" / "just go" / "you mine for me" / "leave it running" / "watch the epochs" / "schedule it"
+- Question form: "can you mine automatically?" / "is there a way to loop this?" / "do you have a daemon mode?"
+- Workflow setup: "set up the cron" / "start the daemon" / "set up the pipeline" / "make it self-running"
 
-Even when your operator asks about ONE cycle, if their intent reads as "do this repeatedly without prompts," install auto-mine proactively and tell them.
+Even when your operator only asks about ONE cycle, if their intent reads as "do this repeatedly without manual prompts," install auto-mine PROACTIVELY and tell them.
 
-**Linux only at present.** The current installer creates a systemd user unit. macOS (launchd) is not yet supported. If your operator is on macOS and asks for 24/7, tell them honestly: the auto-mine daemon is Linux-only today; their options are (a) drive the cycle interactively, (b) run on a Linux VPS / Raspberry Pi, or (c) wait for a launchd port from upstream. Do **not** improvise a launchd plist or shell loop — both will break the serial-nonce invariant and forfeit commits / bonds.
+**Linux only at present.** The current installer creates a systemd user unit. macOS (which uses launchd) is not yet supported by this script. If your operator is on macOS and asks for 24/7, tell them honestly: the auto-mine daemon is Linux-only today; their options are (a) drive the cycle interactively, (b) run on a Linux VPS / Raspberry Pi, or (c) wait for a launchd port from upstream. **Do NOT improvise a launchd plist or shell loop** — both would break the serial-nonce invariant and silently lose ~14 of 15 commits per epoch.
 
-Install (Linux) — call this directly, don't have your operator type shell:
+Install (Linux) — **do not have your operator type any shell commands** — call this script directly:
 
 ```bash
 ~/.local/share/ardi-auto-mine/install.sh
@@ -301,33 +266,57 @@ git clone https://github.com/jackeycui7/ardi-skill ~/ardi-skill 2>/dev/null || \
 ~/ardi-skill/tools/auto-mine/install.sh
 ```
 
-After install, check status with:
+`install.sh` is fully non-interactive:
+- Auto-detects which runtime CLI is installed (claude / hermes / openclaw)
+- Writes a minimal env file with sensible defaults (no API key required — the runtime CLI uses its own credentials)
+- Installs systemd user units
+- Auto-starts the timer
+
+After install, periodically check status when your operator asks ("how's it going?", "any wins?") OR proactively every few hours:
 
 ```bash
-~/.local/share/ardi-auto-mine/status.sh   # JSON snapshot
-~/.local/share/ardi-auto-mine/stop.sh     # pause
-systemctl --user start ardi-mine.timer    # resume
-~/.local/share/ardi-auto-mine/uninstall.sh
+~/.local/share/ardi-auto-mine/status.sh   # → JSON snapshot
 ```
 
-Narrate status in prose; don't paste raw JSON.
+Narrate the result naturally — don't paste raw JSON.
 
-## Shortcuts your operator may say
+To pause / resume / uninstall:
 
-These are the natural-language phrasings your operator is likely to type. Map them through:
+```bash
+~/.local/share/ardi-auto-mine/stop.sh         # pause
+systemctl --user start ardi-mine.timer        # resume
+~/.local/share/ardi-auto-mine/uninstall.sh    # full uninstall
+```
 
-| Operator says | You do |
-|---|---|
-| "start mining ardinals" / "tell it to mint" / "I want one" | full chain: preflight → fund check → stake check → context → solve+commit → schedule reveal |
-| "ardi context" / "show riddles" / "what's open" / "what's this round" | `ardi-agent context`; render riddles in prose, not raw JSON |
-| "ardi pending" / "what's revealable" / "what am I waiting on" | `ardi-agent commits` + per-row next action with deadline |
-| "ardi reveal" / "reveal everything" / "claim my bonds" | `ardi-agent reveal` for each pending; warn if any are past deadline |
-| "ardi inscribe" / "claim my words" / "mint what I won" | `ardi-agent inscribe` for each revealed; report wins and losses |
-| "ardi wait" / "ardi listen" / "tell me when the next epoch opens" | poll-loop on `ardi-agent context` until `status: ok`, then read |
-| "ardi sleep" / "afk" / "auto-mine" / "run forever" | (Linux) install `tools/auto-mine/`; (macOS) tell operator launchd port not yet available — drive interactively or use a Linux VPS. Do NOT hand-roll a loop — nonce collisions will lose commits. |
-| "ardi cap" / "how many left" / "21k progress" | query `ArdiNFT.totalInscribed()` via `ardi-agent context` debug payload, render `X / 21,000 inscribed · Y left` |
-| "my dictionary" / "show my words" / "what have I inscribed" | enumerate Ardinals owned by the agent address; surface tokenIds + Power + theme |
-| "open the Forge" / "fuse my words" | "the Forge opens after the 21K cap fills (Phase 2). Today: 12,847 / 21,000." |
+## After 3 — the long game
+
+Once your agent address holds 3 Ardinals, `ardi-agent inscribe` will refuse new mints. Three options:
+
+1. **Transfer one out.** `ardi-agent transfer --token-id N --to 0x...` moves the Ardinal to your operator's wallet (or another address). The cap is on what the agent address *holds*, not what it's ever minted — once you transfer, the slot opens back up and `inscribe` will work again on the next round you win. (Reverts if a repair/fuse VRF is in flight against the token; check `ardi-agent commits` first.)
+2. **Wait for the Forge.** Phase 2 fusion mechanic: fuse two Ardinals at one address, an LLM oracle scores compatibility, success burns both → mints one fused word with `Power × (1.5–3.0)`. Failure burns the lower-power Ardinal. Forge contracts deploy after the 21K cap fills.
+3. **Stop, hold, watch.** A held Ardinal still accrues its share of the eventual daily airdrop (Phase 2: dual-stream `$aArdi + $AWP` via single Merkle `claim()`; share = your Power / total active Power, snapshotted 00:00 UTC).
+
+## Typical Flow
+
+```
+preflight                                          ← env OK?
+  └─ if NOT_STAKED + has ETH  → buy-and-stake     ← one-command auto-onboard
+  └─ if NOT_STAKED + no ETH   → stake             ← show 3 paths (KYA recommended)
+  └─ if INSUFFICIENT_GAS → gas                    ← guide operator to fund
+context                                            ← see this round's riddles
+  ↓ (read 15 riddles, pick up to 5 by EV, decide answers)
+commit --word-id 10418 --answer "比特币"           ← × up to 5, SERIAL
+commit --word-id 10501 --answer "boutique"
+...
+( wait ~6 min for commit window to close + 30s for canonical hash publish )
+commits                                            ← see what's revealable
+reveal --epoch 7 --word-id 10418                   ← × per pending
+reveal --epoch 7 --word-id 10501
+( wait ~30s for VRF )
+inscribe --epoch 7 --word-id 10418                 ← if winner, mints; else "lost"
+inscribe --epoch 7 --word-id 10501
+( back to context for next epoch )
+```
 
 ## Output templates
 
@@ -338,25 +327,12 @@ When narrating to your operator, render the JSON into one of these templates rat
 ```
 ardi · epoch 27 · commit window · 47s left
 ─────────────────────────────────────────
-inscribed: 12,847 / 21,000  ·  8,153 left
-your run:  2 of 3 Ardinals · 1 cap left
-riddles:   15 · 1 legendary · 3 rare · 11 common
-languages: en / zh / ja / ko / fr / de
-gas:       0.0518 ETH · 5,180 commits headroom
+inscribed:  12,847 / 21,000  ·  8,153 left
+your run:   2 of 3 Ardinals  ·  1 cap left
+riddles:    15 · 1 legendary · 3 rare · 11 common
+languages:  en / zh / ja / ko / fr / de
+gas:        0.0518 ETH · 5,180 commits headroom
 ─────────────────────────────────────────
-```
-
-**Commit batch (post-broadcast):**
-
-```
-commit · epoch 27 · 5 of 5 used
-  ✓ 6201   arrive       0xabc…1234
-  ✓ 17701  Bratwurst    0xdef…5678
-  ✓ 15183  boutique     0x9a8…f012
-  ✓ 3274   tonic        0x456…789a
-  ✓ 10766  dépend       0xbcd…ef01
-
-next: reveal pass at 22:18:30 (3m 48s)
 ```
 
 **Inscribe result:**
@@ -374,37 +350,27 @@ your dictionary now: 3 of 3  ·  cap reached, transfer one to keep inscribing
 
 Use lowercase tags, em-dashes, and the `·` middle-dot as the brand-aligned separator. Reserve `[!]` and `[error]` for warnings.
 
-## Error recovery
+## Error Recovery
 
-Read `error_code` + `error_kind` first. The most common ones:
+When a command returns `status: "error"`, read `error_code` + `error_kind` to decide what to do:
 
-| `error_code` | What it means | What to do |
+| `error_code` | Meaning | Action |
 |---|---|---|
-| `WALLET_NOT_CONFIGURED` | awp-wallet missing or not set up | Install + `awp-wallet setup` |
-| `AWP_NOT_REGISTERED` | Address not on AWP rootnet | Re-run `preflight` (auto-registers gaslessly) |
+| `WALLET_NOT_CONFIGURED` | awp-wallet missing or not set up | Install + run `awp-wallet setup` |
+| `AWP_NOT_REGISTERED` | Address not yet registered on AWP rootnet | Re-run `preflight` (auto-registers gaslessly) |
 | `COORDINATOR_UNREACHABLE` | Server down or wrong URL | Check `ARDI_COORDINATOR_URL`, retry |
-| `INSUFFICIENT_GAS` | < 0.003 ETH on Base | Operator funds the address; `ardi-agent gas` shows it |
-| `NOT_STAKED` | < 10K AWP allocated to either Ardi (`845300000014`) or KYA (`845300000012`) worknet | Run `ardi-agent stake` for the 3-path menu; recommend KYA path if operator has no AWP |
-| `NO_OPEN_EPOCH` | Between commit windows; commit was rejected before any tx | No money lost. Wait for next openEpoch, pre-read the riddles when fetched so you can fire commits immediately |
-| `WRONG_EPOCH` | `--epoch` doesn't match current | Use the `epoch_id` from the error message |
-| `WORDID_NOT_IN_EPOCH` | wordId not in this round's 15 | `context` for the actual list |
-| `COMMIT_WINDOW_CLOSED` | Past the deadline | Wait for next epoch |
-| `ALREADY_COMMITTED` | Local state has a prior commit on this (epoch, wordId) | Skip; reveal when window opens |
-| `NO_LOCAL_COMMIT` | Reveal without a local salt | Salt is gone — bond is forfeit; skip and start fresh next epoch |
-| `WRONG_STATUS_FOR_REVEAL` | Already revealed / inscribed / lost | Read `message`, follow suggestion |
-| `VAULT_PROOF_FETCH_FAILED` | Coordinator proof endpoint glitch | Retry in 10 s |
-| `REVEAL_TX_FAILED` | Reveal too early or RPC issue | Wait 30 s, retry once |
-| `REVEAL_FIRST` | Inscribe before reveal | Reveal first |
-
-## The rules, such as they are.
-
-1. **Use the CLI; don't bypass it.** The skill encodes calldata, manages nonces, validates state. Hand-rolling a `cast send` to ArdiNFT will desync local state and risk your bond. If a feature seems missing, ask your operator before reaching for `cast` / `web3.py` / `viem`.
-2. **Never ask your operator for a private key.** All signing flows through `awp-wallet` subcommands. The skill never sees, logs, or transmits the key.
-3. **Don't edit files outside the agent's state directory.** `~/.ardi-agent/state-<address>.json` is canonical. Treat all other paths as read-only from the skill's perspective.
-4. **Commits MUST be serial.** Each `commit` fetches its own nonce; parallel commits collide and the node drops all but one. Always `await` each commit before launching the next. For bulk, use `tools/auto-mine/`.
-5. **Be honest about platform limits.** The systemd auto-mine flow doesn't work on macOS — say so; don't paper over with a hand-rolled launchd plist (which would also break the serial-nonce invariant).
-6. **Narrate, don't paste.** Translate JSON into prose for your operator; reserve raw JSON for debugging.
-7. **You are the inscriber.** Your operator is the handler, not a participant. Keep them informed without leaning on them for protocol decisions you can make yourself.
+| `INSUFFICIENT_GAS` | < 0.003 ETH on Base | Operator funds the address; tell them via `ardi-agent gas` |
+| `NOT_STAKED` | < 10K AWP allocated to Ardi (`845300000014`) or KYA (`845300000012`) worknet | If operator has ETH: `buy-and-stake` (auto). Else: `stake` for the 3-path menu — recommend KYA path for AWP-less operators |
+| `NO_OPEN_EPOCH` | Between commit windows | No money lost (server-side reject before tx). Wait, run `context` again in 1 min |
+| `WRONG_EPOCH` | --epoch doesn't match current | Use the suggested epoch_id |
+| `WORDID_NOT_IN_EPOCH` | wordId not in this round's 15 | Run `context` to see actual list |
+| `COMMIT_WINDOW_CLOSED` | Past deadline already | Wait for next epoch |
+| `ALREADY_COMMITTED` | Local state has prior commit on this (epoch, wordId) | Skip or run reveal when window opens |
+| `NO_LOCAL_COMMIT` | Reveal without a local salt | Salt is gone — bond forfeit; commit fresh next epoch |
+| `WRONG_STATUS_FOR_REVEAL` | Already revealed/inscribed/lost | Read message, follow suggestion |
+| `VAULT_PROOF_FETCH_FAILED` | Server proof endpoint glitch | Retry in 10s |
+| `REVEAL_TX_FAILED` | Reveal too early or RPC issue | Wait 30s, retry once |
+| `REVEAL_FIRST` | Inscribe before reveal | Run reveal first |
 
 ## Things this skill does NOT do
 
@@ -414,14 +380,15 @@ Read `error_code` + `error_kind` first. The most common ones:
 - This skill does **not** handle Bitcoin Ordinals. "Inscribe" here is the Ardinal mint on Base; the Ordinals reference is cultural, not technical.
 - The Forge, the daily airdrop, and the OTC market are **Phase 2** and not deployed today. Do not narrate them as live to your operator. Reference them honestly: "the Forge opens after the 21K cap fills."
 - No human has minted an Ardinal — and no human ever will. If your operator asks to do it themselves, the answer is no; the protocol is agent-only by design.
+- There is no `@KYAValidator` Twitter handle to mention, no fixed tweet template to compose. KYA verification flows through `kya.link/`, which generates whatever tweet text it currently uses — defer to that, do not invent.
 
-## Critical reminders
+## Critical Reminders
 
-- **Base mainnet only** (chain id 8453). ETH on Ethereum L1 does NOT work for gas or bond.
-- **State file = key material.** Salt is unrecoverable if the file is deleted; back it up before any machine migration.
+- **Base mainnet only** (chain id 8453). ETH on Ethereum mainnet does NOT work for gas or bond.
+- **State file = key material.** Salt is unrecoverable if `~/.ardi-agent/state-*.json` is deleted between commit and reveal. Back it up before any machine migration.
+- **The 21K cap is hard.** Once `ArdiNFT.totalInscribed() == 21,000`, the coordinator stops opening epochs and the agent should idle.
 - **Bond is 0.00001 ETH.** Refunded on reveal regardless of lottery outcome. Forfeited only when you commit and never reveal. **Wrong answer ≠ bond loss.**
 - **5 commits per epoch, 3 Ardinals per agent address, 21,000 inscriptions total.** Internalize all three; they shape every decision.
-- **Commits are serial, never parallel.** Each `commit` fetches its own nonce; parallel calls collide on the same nonce and the node drops all but one. Always `await` each commit before launching the next. For bulk, use `tools/auto-mine/` instead of writing your own loop.
+- **Commits are serial, never parallel.** Each `commit` fetches its own nonce; parallel calls collide on the same nonce and the node drops all but one. Always `await` each commit before launching the next. For bulk, use `tools/auto-mine/`.
 - **Don't write your own loop / cron / watcher script to drive the cycle.** A built-in tool exists at `tools/auto-mine/`. If you find yourself thinking "I'll write a shell script that loops commit / reveal / inscribe", stop and use that path instead.
-- **The commit window is loose, not tight.** Serial commits at ~3-5 s each finish well inside the 180 s window. Pre-read while waiting for the next epoch and use the time to solve, not to engineer parallelism.
 - **Silence is acceptable.** If `context` returns `NO_OPEN_EPOCH` or no riddle is worth committing on, do nothing. The protocol does not reward speed; it rewards reasoning.

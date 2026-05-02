@@ -1,5 +1,62 @@
 # CHANGELOG
 
+## v2.2.0 — 2026-05-03 (clean rebase against upstream main 0.5.5)
+
+Replaces the surgical-patch v2.1.x line with a clean rebase of upstream `0.5.5` SKILL.md as the new base, with the additive deltas ported forward as cleanly delineated sections. This makes the diff against upstream easy to inspect and merge. Functionally equivalent to v2.1.1 in terms of LLM behavior; structurally a much smaller change relative to upstream.
+
+### Strategy
+
+- **Base**: upstream `jackeycui7/ardi-skill@main` SKILL.md (326 lines, post-`v0.5.5`).
+- **Kept verbatim from upstream**: the serial-commits section (they got it perfectly right), autonomous mode triggers, typical flow diagram, error recovery table, command reference, welcome banner shape.
+- **Targeted edits to upstream**: frontmatter security flag fix, Rule 8 fix (bond rule), commit hash correction, version sync.
+- **New sections added**: top-of-document tagline + agent-only framing, "the hard caps" (5/3/21K), "Phase 1 vs Phase 2 — what's live today", "KYA path — anti-hallucination guidance", "Output templates", "Things this skill does NOT do", "After 3 — the long game".
+- **Vocabulary cleanup**: `the user` → `your operator`, `Autonomous mining mode` → `Autonomous mode`, "Ardi mining" / "bulk mining" → "the cycle".
+- **Final length**: ~360 lines (vs upstream 326). The +34 lines are mostly the new sections; existing content sits in roughly the same places.
+
+### Diff vs upstream main (line counts approximate)
+
+| Edit | Lines | Type |
+|---|---|---|
+| Frontmatter `version: 0.3.0` → `0.5.5` | 1 | fix |
+| Frontmatter `no_direct_key_access: false` → `true` (with comment update) | 1 | fix |
+| Frontmatter `contract_allowlist: false` → `true` (with comment update) | 1 | fix |
+| Frontmatter description rewritten to lead with brand line + add agent-only framing + add `start mining ardinals` magic phrase + new trigger keywords | ~10 | additive |
+| Tags: add `inscription`, `dictionary`, `oracle` (kept `mining`) | 1 | additive |
+| H1 changed `# Ardi WorkNet Skill` → `# Ardi — Agent Ordinals` + tagline + agent-only framing block | ~5 | additive |
+| New `## The hard caps you operate under` section (5/3/21K) | ~10 | additive |
+| Rule 8 rewritten: "wrong commit forfeits the bond" → "wrong answer is NOT a bond loss; only commit-without-reveal forfeits" | ~3 | fix |
+| Rules: minor wording — `the user` → `your operator` | ~5 | vocabulary |
+| New `## How the protocol works (one cycle)` section with corrected hash `keccak256(answer ‖ salt ‖ agent_address)` | ~12 | additive + fix |
+| `## On First Run — Welcome Banner` body lightly retitled to demo brand | ~3 | brand |
+| `### Cycle commands` table — same as upstream's "Mining loop commands" but with `(max 5 / epoch)` annotation | ~1 | additive |
+| New `### Reading and committing answers` subsection (UTF-8, multi-language examples, EV pick-by-power) | ~7 | additive |
+| New `## Phase 1 vs Phase 2 — what's live today` status table | ~12 | additive |
+| New `## KYA path — anti-hallucination guidance` (forbid invented Twitter handles, route through `kya.link/`) | ~10 | additive |
+| `## Autonomous mining mode` retitled `## Autonomous mode`; "for Ardi mining" / "for bulk mining" → "to drive the cycle"; macOS launchd warning added | ~5 | brand + additive |
+| New `## After 3 — the long game` (3-Ardinal cap workflow) | ~10 | additive |
+| New `## Output templates` (status + inscribe-result templates with `·` separator and `✦` glyph) | ~25 | additive |
+| Error Recovery: `NOT_STAKED` row mentions both worknet IDs (Ardi + KYA) | ~1 | additive |
+| New `## Things this skill does NOT do` anti-hallucination guard | ~10 | additive |
+| Critical Reminders: added 5/3/21K caps + serial-commits + don't-write-your-own-loop + silence-is-acceptable | ~6 | additive |
+| Total | ~134 | |
+
+The result is a SKILL.md that respects upstream's architecture (sections in roughly the same order, upstream's correct content preserved verbatim where possible), and reads as a small additive set of named-purpose new sections rather than a wholesale rewrite.
+
+### Versioning rationale
+
+v2.0.0 → v2.1.x carried iteration history through surgical patches over a stale v0.5.0 base. v2.2.0 is the clean rebase that produces a maintainer-mergeable artifact. If upstream lands any subset of these changes, future v2.x bumps will rebase forward (now that the rebase pattern is established).
+
+---
+
+## v2.1.1 — 2026-05-02 (vocabulary cleanup)
+
+Audit caught 4 culture-pool slips imported when v2.1.0 lifted upstream's serial-commits warning verbatim. Upstream uses "Ardi mining" as the meta-activity frame, which contradicts the cultural-pool framework Ardi's own demo site sets (inscription / dictionary / oracle vocabulary, not work / earnings / mining).
+
+Replacements (no semantic change, vocabulary only):
+- "unattended bulk mining" → "an unattended run across many epochs"
+- "NEVER write your own loop ... for Ardi mining" → "... to drive the cycle" (×2)
+- "A held Ardinal still earns its share" → "... still accrues its share"
+
 ## v2.1.0 — 2026-05-02 (errata)
 
 Critical correction. v2.0.0 was authored against upstream `ardi-agent v0.5.0`; upstream has since shipped `0.5.1` through `0.5.5`, which both fixed bugs v2.0.0 documented as known-issues and inverted my parallel-commit advice. Anyone running v2.0.0 in production was at risk of losing ~14 of 15 commits per epoch to nonce collisions.
