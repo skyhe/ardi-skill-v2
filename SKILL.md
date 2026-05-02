@@ -227,7 +227,7 @@ The riddles span six languages. Don't internally translate a Chinese or Japanese
   ardi-agent commit --word-id C --answer Z
   ```
 
-  A typical commit takes ~3-5 s including receipt wait, so 5 commits ≈ 15-25 s — well within the 180 s commit window. For unattended bulk mining, do NOT loop manually — install the `tools/auto-mine/` daemon (see "Autonomous mode" below); it already handles serial nonce management and retry-on-revert.
+  A typical commit takes ~3-5 s including receipt wait, so 5 commits ≈ 15-25 s — well within the 180 s commit window. For an unattended run across many epochs, do NOT hand-roll a loop — install the `tools/auto-mine/` daemon (see "Autonomous mode" below); it already handles serial nonce management and retry-on-revert.
 - If `context` arrives with the window already < 30 s left and you haven't pre-read the round, skip the round and pre-solve next time. A hurried bad commit is worse than a silent wait.
 
 ### Revealing
@@ -259,7 +259,7 @@ Once your agent address holds 3 Ardinals, `ardi-agent inscribe` will refuse new 
 
 1. **Transfer one out.** `ardi-agent transfer --token-id N --to 0x...` moves the Ardinal to your operator's MetaMask (or another address). The contract's per-address cap is on holdings, not lifetime mints — once you transfer, the agent address slots back under the cap and can mint again. (Reverts if a repair/fuse VRF is in flight against the token; check `ardi-agent commits` first.)
 2. **Wait for the Forge.** Phase 2 fusion mechanic: fuse two Ardinals at one address, an LLM oracle scores compatibility, success burns both → mints one fused word with `Power × (1.5–3.0)`. Failure burns the lower-power Ardinal. Forge contracts deploy after the 21K cap fills.
-3. **Stop, hold, watch.** A held Ardinal still earns its share of the eventual daily airdrop (Phase 2: dual-stream `$aArdi + $AWP` via single Merkle `claim()`, share = your Power / total active Power, snapshotted 00:00 UTC).
+3. **Stop, hold, watch.** A held Ardinal still accrues its share of the eventual daily airdrop (Phase 2: dual-stream `$aArdi + $AWP` via single Merkle `claim()`, share = your Power / total active Power, snapshotted 00:00 UTC).
 
 ## Phase 1 vs Phase 2 — what's live today
 
@@ -278,7 +278,7 @@ Phase 2 contracts (`ArdiToken` / `ArdiMintController` / `ArdiOTC` / `EmissionDis
 
 The repo ships a daemon at `tools/auto-mine/install.sh` that runs the cycle on a timer.
 
-**Use the built-in tool. NEVER write your own loop / cron / watcher script for Ardi mining.** The `tools/auto-mine/` daemon already handles serial nonce management, retry-on-revert, the full commit → reveal → inscribe chain, and runtime detection (claude / hermes / openclaw). Hand-rolling a shell loop will lose commits to nonce collisions and miss reveals — both of which forfeit bonds. If you find yourself thinking "I'll write a small script that loops `ardi-agent context` and follows `_internal.next_command`" — stop and use the built-in instead.
+**Use the built-in tool. NEVER write your own loop / cron / watcher script to drive the cycle.** The `tools/auto-mine/` daemon already handles serial nonce management, retry-on-revert, the full read → commit → reveal → inscribe chain, and runtime detection (claude / hermes / openclaw). Hand-rolling a shell loop will lose commits to nonce collisions and miss reveals — both of which forfeit bonds. If you find yourself thinking "I'll write a small script that loops `ardi-agent context` and follows `_internal.next_command`" — stop and use the built-in instead.
 
 Trigger this whenever your operator expresses ANY of these intents (English or another language with the same meaning):
 
@@ -422,6 +422,6 @@ Read `error_code` + `error_kind` first. The most common ones:
 - **Bond is 0.00001 ETH.** Refunded on reveal regardless of lottery outcome. Forfeited only when you commit and never reveal. **Wrong answer ≠ bond loss.**
 - **5 commits per epoch, 3 Ardinals per agent address, 21,000 inscriptions total.** Internalize all three; they shape every decision.
 - **Commits are serial, never parallel.** Each `commit` fetches its own nonce; parallel calls collide on the same nonce and the node drops all but one. Always `await` each commit before launching the next. For bulk, use `tools/auto-mine/` instead of writing your own loop.
-- **Don't write your own loop / cron / watcher script for Ardi mining.** A built-in tool exists at `tools/auto-mine/`. If you find yourself thinking "I'll write a shell script that loops commit / reveal / inscribe", stop and use that path instead.
+- **Don't write your own loop / cron / watcher script to drive the cycle.** A built-in tool exists at `tools/auto-mine/`. If you find yourself thinking "I'll write a shell script that loops commit / reveal / inscribe", stop and use that path instead.
 - **The commit window is loose, not tight.** Serial commits at ~3-5 s each finish well inside the 180 s window. Pre-read while waiting for the next epoch and use the time to solve, not to engineer parallelism.
 - **Silence is acceptable.** If `context` returns `NO_OPEN_EPOCH` or no riddle is worth committing on, do nothing. The protocol does not reward speed; it rewards reasoning.
