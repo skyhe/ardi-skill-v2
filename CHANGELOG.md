@@ -1,5 +1,51 @@
 # CHANGELOG
 
+## v2.1.0 — 2026-05-02 (errata)
+
+Critical correction. v2.0.0 was authored against upstream `ardi-agent v0.5.0`; upstream has since shipped `0.5.1` through `0.5.5`, which both fixed bugs v2.0.0 documented as known-issues and inverted my parallel-commit advice. Anyone running v2.0.0 in production was at risk of losing ~14 of 15 commits per epoch to nonce collisions.
+
+### Bug fixes (data-loss class)
+
+- **Parallel commits are now correctly identified as anti-pattern.** v2.0.0 told the LLM to fire commits in parallel via `&` + `wait` to fit a tight commit window. **This was wrong.** Each `ardi-agent commit` invocation fetches its own nonce from the chain; parallel calls grab the same nonce, and the node drops all but one as duplicates. Upstream `v0.5.5` made the binary serialize internally AND added an explicit "**Critical: commits MUST be serial, never parallel**" section to its SKILL.md. v2.1 mirrors that section verbatim and removes every parallel-commit example from the document.
+- **Commit window is not tight.** v2.0.0 framed the 180s window as a binding constraint that needed parallelism to fit. With serial commits at ~3-5s each, 5 commits ≈ 15-25s — well within the window. Removed all "tight tail-of-window" framing.
+
+### Now-obsolete content removed
+
+- **Preflight false-negative known-issue block removed.** v2.0.0 documented `preflight` step 5 as returning `NOT_STAKED` against the live coordinator API. Upstream `v0.5.1` ("preflight on-chain stake check") fixed this client-side by reading `AWPAllocator` directly. The Tier 1 #1 issue from REPORT.md is now resolved upstream; v2.1 just removes the workaround.
+- **`buy-and-stake` syntax updated to v0.5.1+ two-step UX.** v2.0.0 told the LLM to call `ardi-agent buy-and-stake -y --lock-days 3` directly. Upstream now has `--quote` (read-only plan) → operator confirms → `--yes --lock-days N` (execute). v2.1 documents the two-step flow.
+- **DIY launchd plist for macOS removed.** v2.0.0 offered a hand-rolled `~/Library/LaunchAgents/com.ardi.work.plist` shell-loop for macOS operators wanting 24/7. Upstream now explicitly bans hand-rolled loops ("**NEVER write your own loop / cron / watcher script for Ardi mining**") because they break the serial-nonce invariant. v2.1 honestly says: macOS launchd port not yet available; drive interactively or run on a Linux VPS.
+
+### KYA section rewritten to be hallucination-resistant
+
+User-reported bug: an LLM following v2.0.0's vague "post your agent address on Twitter" guidance hallucinated specifics — invented `@KYAValidator` Twitter handle, composed a fake "Please allocate Ardi stake to 0x..." tweet template, claimed a "KYA bot will scan mentions automatically." None of this is real. The actual flow:
+
+1. Operator visits **https://kya.link/** (canonical entry point).
+2. Clicks **Verify** → **Link your X account**.
+3. **kya.link generates the exact tweet template** the operator should post from their own X account.
+4. KYA's site reads the tweet, verifies, and delegates 10,000 AWP into the **KYA worknet `845300000012`**.
+
+v2.1 makes this explicit: route through `ardi-agent stake` (which prints the canonical menu), direct the operator to `kya.link/`, and **explicitly forbid composing custom tweets or inventing Twitter handles** for the LLM. There is no `@KYAValidator`. The verification mechanism is whatever kya.link generates at the moment.
+
+### What v2.0.0 still got right (kept in v2.1)
+
+- Frontmatter `version: 0.3.0` → `0.5.0` sync (still stale upstream as of `0.5.5`; v2.1 syncs to `0.5.5`).
+- Frontmatter `no_direct_key_access: false` → `true` (upstream still has the stale `false`).
+- Rule 8 "wrong commit forfeits the bond" vs Critical Reminders contradiction (still wrong upstream as of `0.5.5`).
+- Commit hash documented as `keccak256(answer ‖ salt ‖ agent_address)` per demo site (upstream still says `keccak(answer ‖ salt)`).
+- 5-commit-per-epoch and 3-Ardinal-per-agent caps documented (upstream still missing).
+- Phase 1 vs Phase 2 status table documented.
+- Brand-voice rewrite (operator framing, dictionary metaphor, output templates, anti-hallucination "Things this skill does NOT do").
+
+### Methodology lessons
+
+I authored v2.0.0 against `0.5.0` source without checking for newer upstream commits — a basic process failure. Going forward: rebase against latest upstream main before publishing any fork update; verify each Tier 1 / Tier 2 issue is still present in the latest source rather than assuming the v0.5.0 state. The eval suite must also exercise commit serialization explicitly so a future regression in this direction would fail in CI.
+
+### Sequence going forward
+
+A v2.2 should be a clean rebase: pull upstream `0.5.5` SKILL.md as the new base, then port forward only the actually-additive deltas (frontmatter security flag, Rule 8 fix, hash correction, caps, Phase 1/2 status, brand voice, operator framing). v2.1 in this commit is a surgical patch over v2.0.0; v2.2 will replace the document.
+
+---
+
 ## v2.0.0 — 2026-05-02
 
 Derivative of [jackeycui7/ardi-skill](https://github.com/jackeycui7/ardi-skill) v0.5.0 (MIT). All changes are to `SKILL.md` only — the `ardi-agent` Rust binary, on-chain contracts, and `tools/auto-mine/` daemon are unchanged from upstream.
